@@ -3,6 +3,9 @@ from datetime import datetime, timezone
 from flask import Flask, request, Response
 import psycopg2
 import psycopg2.extras
+import socket
+from urllib.parse import urlparse
+
 
 app = Flask(__name__)
 
@@ -11,8 +14,37 @@ app = Flask(__name__)
 # Optional: ALLOW_ORIGIN for CORS if you later add a web dashboard calling this API from a browser
 
 def get_conn():
-    # Supabase requires SSL. Render sets no SSLmode automatically, so we force it.
-    return psycopg2.connect(os.environ["DATABASE_URL"], sslmode="require")
+    """
+    Force IPv4 by resolving the Supabase hostname to an IPv4 address and passing
+    both host (for TLS/SNI) and hostaddr (actual IPv4 to connect).
+    """
+    dsn = os.environ["DATABASE_URL"]  # e.g. postgres://user:pass@db.xxxxxx.supabase.co:5432/postgres
+    parsed = urlparse(dsn)
+
+    host = parsed.hostname
+    port = parsed.port or 5432
+    user = parsed.username
+    password = parsed.password
+    dbname = parsed.path.lstrip("/") or "postgres"
+
+    # Resolve IPv4 only
+    ipv4 = None
+    for af, socktype, proto, canonname, sa in socket.getaddrinfo(host, port, socket.AF_INET):
+        ipv4 = sa[0]
+        break
+    if not ipv4:
+        raise RuntimeError("Could not resolve IPv4 address for database host")
+
+    return psycopg2.connect(
+        host=host,           # keep the hostname for TLS/SNI
+        hostaddr=ipv4,       # connect via IPv4
+        port=port,
+        user=user,
+        password=password,
+        dbname=dbname,
+        sslmode="require",
+    )
+
 
 def denied(reason: str) -> Response:
     return Response(f"DENIED|reason={reason}", mimetype="text/plain")
